@@ -30,7 +30,7 @@ By identifying the actual audience experiencing these problems, we can see clear
 6 members: 
 * 12230270 - IBT - Dilnozakhon 
 * 12230336 - IBT - Jasmina
-* 12235569 - IBT - Shukarna
+* 12235569 - IBT - Shujana
 * 12235639 - ISE - Ozodbek
 * 12235608 - ISE - Daesan
 * 12230340 - ISE - Tselmuun
