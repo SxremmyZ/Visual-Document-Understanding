@@ -1,0 +1,3 @@
+document_filename,content_type,question,expected_answer,reviewer,notes
+example_contract.pdf,contract_or_lease,What is the lease end date?,2027-02-01,team_member,Check the signed final page.
+example_receipt.png,receipt_or_invoice,What is the total amount?,$125.00,team_member,Use the printed total field.

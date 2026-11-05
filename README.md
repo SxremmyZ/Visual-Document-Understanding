@@ -1,4 +1,50 @@
 # VLM/OCR based Document Processing 
+
+## Current MVP: property document OCR chatbot
+
+The first working increment is intentionally smaller than the full OCR/VLM comparison project. It is a single-user local chatbot for a real-estate agent:
+
+- Upload PDF, PNG, JPG, or JPEG property documents.
+- Store original uploads locally in `data/uploads/`.
+- Render PDF pages and extract text with PaddleOCR.
+- Persist document metadata, page text, retrieval chunks, and one chat history in a local SQLite database.
+- Retrieve relevant OCR passages across all uploaded documents, with document-name and page-number citations.
+- Ask Gemini to compose a grounded answer from retrieved OCR text. If Gemini is not configured or unavailable, the UI displays the most relevant OCR excerpts instead.
+- Remove a document and its associated OCR/retrieval records from the app.
+
+## Evaluation workbench
+
+The app now supports the project comparison workflow:
+
+- Every uploaded document is locally classified from its PaddleOCR text (for example, contract/lease, receipt/invoice, property listing, identity document, or general document).
+- The OCR baseline exposes reviewable field candidates: dates, amounts, emails, telephone numbers, and address-like lines.
+- Choose **OCR baseline**, **VLM image-first**, or **Compare both**. The VLM path sends up to the first three rendered page images directly to Gemini; the OCR baseline sends only retrieved PaddleOCR text.
+- Enter a team-checked expected answer before a run to store an automatic containment-match result and latency for each pipeline.
+- Download the stored evaluation log as CSV. Use `data/ground_truth_template.csv` as the team's hand-checking format.
+
+The type classifier and field extraction are deliberately explainable baseline heuristics, not claimed ground truth. Team review remains the source of truth for evaluation.
+
+### Run locally
+
+1. Create and activate a Python virtual environment (Python 3.10–3.12 is recommended for the OCR stack).
+2. Install dependencies:
+
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. Start the app:
+
+   ```bash
+   streamlit run app.py
+   ```
+
+To enable natural-language answers, create a Gemini API key, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, and paste the key there. The key file is ignored by Git. The app sends only the retrieved OCR passages and the question to Gemini; original files remain local.
+
+### Deferred scope
+
+VLM processing, OCR/VLM model selection, authentication, multiple conversations, PostgreSQL/pgvector, cloud storage, and deployment remain deliberately out of this MVP.
+
 ## Project Overview
 ### Problem
 Based on the workflows and systems used by real estate agencies, there are several areas where they may be losing potential customers or failing to maximize their income:

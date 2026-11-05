@@ -1,87 +1,104 @@
+"""OCR-first and image-first VLM answer generation for comparison."""
+
+from __future__ import annotations
+
+import logging
 import os
-from src.vector_store import query_knowledge_base
+import time
+from pathlib import Path
 
-STRICT_THRESHOLD = 1.15
-RELAXED_THRESHOLD = 1.35
+from src.document_store import search_chunks
+from src.ocr_pipeline import document_page_pngs
 
 
-def generate_rag_answer(user_query: str, top_k: int = 1, threshold: float = STRICT_THRESHOLD):
-    """Retrieves context with primary thresholding and dynamic fallback recovery."""
-    search_results = query_knowledge_base(user_query, top_k=top_k)
+LOGGER = logging.getLogger(__name__)
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
-    docs = search_results.get('documents', [[]])[0] or []
-    distances = search_results.get('distances', [[]])[0] or []
-    metadatas = search_results.get('metadatas', [[]])[0] or [{}] * len(docs)
 
-    filtered_sources = []
-    if docs and distances:
-        # Tier 1: User-defined / Strict threshold matching
-        for doc, dist, meta in zip(docs, distances, metadatas):
-            if dist <= threshold:
-                filtered_sources.append({
-                    "text": doc,
-                    "distance": round(dist, 4),
-                    "metadata": meta
-                })
-
-        # Tier 2: Dynamic fallback matching if primary threshold yields no results
-        if not filtered_sources:
-            for doc, dist, meta in zip(docs, distances, metadatas):
-                if dist <= RELAXED_THRESHOLD:
-                    filtered_sources.append({
-                        "text": doc,
-                        "distance": round(dist, 4),
-                        "metadata": meta
-                    })
-
-    # Out-of-Domain fallback response
-    if not filtered_sources:
-        fallback = "Sorry, this information is not available. Maybe try after sometime."
-        return fallback, []
-
-    retrieved_context = "\n\n".join([item["text"] for item in filtered_sources])
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    # Local Extractor Mode (Fallback when GEMINI_API_KEY is not set)
+def _gemini_generate(contents: object, api_key: str | None, model: str | None = None) -> str | None:
+    """Call Gemini with bounded retry for transient 503 capacity failures."""
+    api_key = api_key or os.getenv("GEMINI_API_KEY")
     if not api_key:
-        extracted_answers = []
-        for src in filtered_sources:
-            text = src["text"]
-            if "Answer:" in text:
-                ans_part = text.split("Answer:")[1].strip()
-                if " (Keywords:" in ans_part:
-                    ans_part = ans_part.split(" (Keywords:")[0].strip()
-                extracted_answers.append(ans_part)
-            else:
-                extracted_answers.append(text)
-
-        final_answer = "\n\n".join(extracted_answers)
-        return final_answer, filtered_sources
-
-    # Gemini LLM Mode
+        return None
     try:
         from google import genai
         from google.genai import types
+    except ImportError:
+        LOGGER.exception("google-genai is not installed")
+        return None
 
-        prompt = f"""
-        You are an AI community assistant for a university student group. 
-        Answer the student's question using ONLY the retrieved context below. 
+    client = genai.Client(api_key=api_key)
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+                contents=contents,
+                config=types.GenerateContentConfig(temperature=0.1, max_output_tokens=600),
+            )
+            return response.text.strip() if response.text else None
+        except Exception as error:
+            message = str(error)
+            retryable = "503" in message or "UNAVAILABLE" in message or "429" in message
+            if not retryable or attempt == 2:
+                LOGGER.exception("Gemini generation failed")
+                return None
+            time.sleep(1.5 * (2**attempt))
+    return None
 
-        --- RETRIEVED CONTEXT ---
-        {retrieved_context}
-        --- END CONTEXT ---
 
-        Student Question: {user_query}
-        Helpful Answer:
-        """
+def _ocr_prompt(question: str, context: str) -> str:
+    return f"""You are a careful document assistant. Answer only from the OCR context below.
+Do not use outside knowledge or invent facts. If the answer is absent, say so.
+Write a direct, concise answer.
 
-        client = genai.Client()
-        response = client.models.generate_content(
-            model='gemini-2.5-flash',
-            contents=prompt,
-            config=types.GenerateContentConfig(temperature=0.2)
-        )
-        return response.text, filtered_sources
+OCR context:
+{context}
 
-    except Exception as e:
-        return f"Error executing model generation: {str(e)}", filtered_sources
+Question: {question}
+Answer:"""
+
+
+def generate_ocr_answer(question: str, gemini_api_key: str | None, document_id: str | None = None,
+                        model: str | None = None) -> tuple[str, list[dict[str, object]]]:
+    """Text-first baseline: PaddleOCR text -> retrieval -> optional Gemini answer."""
+    sources = search_chunks(question, limit=4, document_id=document_id)
+    if not sources:
+        return "I could not find that information in the selected OCR text.", []
+    context = "\n\n".join(
+        f"Document: {source['original_name']} | Page: {source['page_number']}\n{source['content']}"
+        for source in sources
+    )
+    answer = _gemini_generate(_ocr_prompt(question, context), gemini_api_key, model)
+    if answer:
+        return answer, sources
+    excerpts = "\n\n".join(
+        f"{source['original_name']} (page {source['page_number']}):\n{source['content']}"
+        for source in sources[:2]
+    )
+    return "The OCR baseline could not obtain a model answer. Relevant OCR excerpts:\n\n" + excerpts, sources
+
+
+def generate_vlm_answer(question: str, document_path: Path, document_type: str,
+                        gemini_api_key: str | None, model: str | None = None) -> str:
+    """Image-first VLM path: rendered page images are sent directly to Gemini."""
+    try:
+        from google.genai import types
+
+        images = document_page_pngs(document_path)
+        if not images:
+            return "The selected document has no pages to analyse."
+        prompt = f"""You are an image-first document understanding assistant. Analyse the
+attached document page images directly, rather than relying on OCR text supplied by the
+application. The local OCR classifier labels this document as '{document_type}'.
+Answer the user's question using only visible information. If the answer is not visible,
+say so. Keep the answer concise and identify any uncertainty caused by image quality.
+
+Question: {question}"""
+        contents = [prompt, *[types.Part.from_bytes(data=image, mime_type="image/png") for image in images]]
+        answer = _gemini_generate(contents, gemini_api_key, model)
+        if answer:
+            return answer
+        return "The VLM pipeline could not obtain a response from Gemini after retries."
+    except Exception:
+        LOGGER.exception("VLM image preparation failed")
+        return "The VLM pipeline could not prepare this document's page images."

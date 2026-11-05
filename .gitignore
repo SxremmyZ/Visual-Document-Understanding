@@ -11,3 +11,7 @@ data/chroma_db/
 
 # Exclude secrets and API keys
 .env
+.streamlit/secrets.toml
+data/uploads/
+data/document_chat.db
+__pycache__/
