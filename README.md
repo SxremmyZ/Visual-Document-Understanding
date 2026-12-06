@@ -1,4 +1,4 @@
-# VLM/OCR based Document Processing 
+# Estate Mind: VLM/OCR based Document Processing
 
 ## Current MVP: property document OCR chatbot
 
@@ -9,7 +9,7 @@ The first working increment is intentionally smaller than the full OCR/VLM compa
 - Render PDF pages and extract text with PaddleOCR.
 - Persist document metadata, page text, retrieval chunks, and one chat history in a local SQLite database.
 - Retrieve relevant OCR passages across all uploaded documents, with document-name and page-number citations.
-- Ask Gemini to compose a grounded answer from retrieved OCR text. If Gemini is not configured or unavailable, the UI displays the most relevant OCR excerpts instead.
+- Ask Claude to compose a grounded answer from retrieved OCR text. If Claude is not configured or unavailable, the UI displays the most relevant OCR excerpts instead.
 - Remove a document and its associated OCR/retrieval records from the app.
 
 ## Evaluation workbench
@@ -18,7 +18,7 @@ The app now supports the project comparison workflow:
 
 - Every uploaded document is locally classified from its PaddleOCR text (for example, contract/lease, receipt/invoice, property listing, identity document, or general document).
 - The OCR baseline exposes reviewable field candidates: dates, amounts, emails, telephone numbers, and address-like lines.
-- Choose **OCR baseline**, **VLM image-first**, or **Compare both**. The VLM path sends up to the first three rendered page images directly to Gemini; the OCR baseline sends only retrieved PaddleOCR text.
+- Choose **OCR baseline**, **VLM image-first**, or **Compare both**. The VLM path sends up to the first three rendered page images directly to Claude; the OCR baseline sends only retrieved PaddleOCR text.
 - Enter a team-checked expected answer before a run to store an automatic containment-match result and latency for each pipeline.
 - Download the stored evaluation log as CSV. Use `data/ground_truth_template.csv` as the team's hand-checking format.
 
@@ -27,11 +27,14 @@ The type classifier and field extraction are deliberately explainable baseline h
 ### Run locally
 
 1. Create and activate a Python virtual environment (Python 3.10–3.12 is recommended for the OCR stack).
-2. Install dependencies:
+2. Install dependencies (full local set: PaddleOCR + Qwen2.5-VL):
 
    ```bash
-   pip install -r requirements.txt
+   pip install -r requirements-local.txt
    ```
+
+   `requirements.txt` is the lightweight set used for hosting: digital PDFs are read directly and scanned
+   pages or images are read by Claude's vision instead of PaddleOCR.
 
 3. Start the app:
 
@@ -39,7 +42,16 @@ The type classifier and field extraction are deliberately explainable baseline h
    streamlit run app.py
    ```
 
-To enable natural-language answers, create a Gemini API key, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, and paste the key there. The key file is ignored by Git. The app sends only the retrieved OCR passages and the question to Gemini; original files remain local.
+To enable natural-language answers, create an Anthropic (Claude Console) API key, copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, and paste the key there as ANTHROPIC_API_KEY. The key file is ignored by Git. In the OCR pipeline only the retrieved OCR passages and the question are sent to Claude. The VLM pipeline sends rendered page images of the selected document to Claude.
+
+### Deploy free on Streamlit Community Cloud
+
+1. Push this repository to GitHub (never commit `.streamlit/secrets.toml`).
+2. On share.streamlit.io choose **Create app**, pick the repo, branch and `app.py`; under Advanced settings choose Python 3.12.
+3. Paste your secrets (see `.streamlit/secrets.toml.example`: `ANTHROPIC_API_KEY`, `APP_PASSWORD`) into the Secrets box.
+
+The hosted copy is password protected, has no PaddleOCR or Qwen (about 1 GB RAM), reads at most 20 scanned pages per file
+(`MAX_SCANNED_PAGES`), and loses uploads and chat history whenever the app restarts.
 
 ### Deferred scope
 

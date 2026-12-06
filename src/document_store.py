@@ -80,18 +80,20 @@ def initialize_database() -> None:
             connection.execute("ALTER TABLE documents ADD COLUMN document_type TEXT NOT NULL DEFAULT 'general_document'")
         if "type_confidence" not in columns:
             connection.execute("ALTER TABLE documents ADD COLUMN type_confidence REAL NOT NULL DEFAULT 0")
+        if "ocr_confidence" not in columns:  # NULL = unknown (document predates confidence tracking)
+            connection.execute("ALTER TABLE documents ADD COLUMN ocr_confidence REAL")
 
 
 def save_document(document_id: str, original_name: str, stored_path: Path,
                   mime_type: str | None, page_texts: list[str], document_type: str,
-                  type_confidence: float) -> None:
+                  type_confidence: float, ocr_confidence: float | None = None) -> None:
     now = datetime.now(UTC).isoformat()
     with _connect() as connection:
         connection.execute(
             """INSERT INTO documents
-               (id, original_name, stored_path, mime_type, page_count, document_type, type_confidence, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (document_id, original_name, str(stored_path), mime_type, len(page_texts), document_type, type_confidence, now),
+               (id, original_name, stored_path, mime_type, page_count, document_type, type_confidence, ocr_confidence, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (document_id, original_name, str(stored_path), mime_type, len(page_texts), document_type, type_confidence, ocr_confidence, now),
         )
         for page_number, text in enumerate(page_texts, start=1):
             normalized_text = " ".join(text.split())
@@ -138,7 +140,7 @@ def chunk_text(text: str, chunk_size: int = 850, overlap: int = 150) -> list[str
 def list_documents() -> list[dict[str, Any]]:
     with _connect() as connection:
         rows = connection.execute(
-            """SELECT id, original_name, stored_path, page_count, document_type, type_confidence, created_at
+            """SELECT id, original_name, stored_path, page_count, document_type, type_confidence, ocr_confidence, created_at
                FROM documents ORDER BY created_at DESC"""
         ).fetchall()
     return [dict(row) for row in rows]
@@ -213,11 +215,20 @@ def delete_document(document_id: str) -> None:
             path.unlink()
 
 
+_STOPWORDS = frozenset(
+    "a an and are as at be by can do does for from has have how i in is it its me of on or "
+    "that the this to was what when where which who why will with about tell explain describe".split()
+)
+
+
+def query_terms(query: str) -> set[str]:
+    """Meaningful keywords in a question (filler words removed)."""
+    return set(re.findall(r"[\w'-]+", query.lower())) - _STOPWORDS
+
+
 def search_chunks(query: str, limit: int = 5, document_id: str | None = None) -> list[dict[str, Any]]:
     """Rank chunks with a transparent local lexical score for the MVP."""
-    terms = set(re.findall(r"[\w'-]+", query.lower()))
-    if not terms:
-        return []
+    terms = query_terms(query)
     with _connect() as connection:
         if document_id:
             rows = connection.execute(
@@ -236,7 +247,11 @@ def search_chunks(query: str, limit: int = 5, document_id: str | None = None) ->
         overlap = sum(words.count(term) for term in terms)
         if overlap:
             scored.append({**dict(row), "score": overlap / (len(words) ** 0.5)})
-    return sorted(scored, key=lambda item: item["score"], reverse=True)[:limit]
+    if scored:
+        return sorted(scored, key=lambda item: item["score"], reverse=True)[:limit]
+    # Generic questions ("what is this about?") share no keywords: fall back to the document's opening chunks.
+    ordered = sorted(rows, key=lambda row: row["page_number"])
+    return [{**dict(row), "score": 0.0} for row in ordered[:limit]]
 
 
 def add_chat_message(role: str, content: str) -> None:
